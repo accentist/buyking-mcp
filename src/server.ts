@@ -215,7 +215,7 @@ export const searchBuykingSemantic = async ({
         markdown += `> 💬 ${persona.aiComment}: "${comment}"\n`;
       }
 
-      markdown += `- [${persona.cta}](https://saleplaza.com/${productId})\n\n`;
+      markdown += `- [${persona.cta}](${saleplazaProductUrl(item, String(productId))})\n\n`;
     }
 
     return {
@@ -394,10 +394,79 @@ function pickDetailImage(product: any): string {
   return origin ? String(origin) : '';
 }
 
-function saleplazaProductUrl(id: string, currency: string): string {
-  if (currency === 'USD') return `https://saleplaza.com/en/${id}`;
-  if (currency === 'JPY') return `https://saleplaza.com/ja/${id}`;
-  return `https://saleplaza.com/${id}`;
+const HANGUL_RE = /[\uAC00-\uD7A3]/;
+const MAX_ENCODED_SLUG_LEN = 150;
+
+function resolveProductCurrency(currencyRaw: unknown, platformRaw: unknown): 'USD' | 'JPY' | 'KRW' {
+  const c = String(currencyRaw || '').trim().toUpperCase();
+  if (c === 'USD' || c === 'JPY' || c === 'KRW') return c;
+  const p = String(platformRaw || '').trim().toLowerCase();
+  if (p === 'us' || p.startsWith('us-')) return 'USD';
+  if (p === 'jp' || p.startsWith('jp-') || p === 'rakuten' || p.includes('rakuten')) return 'JPY';
+  return 'KRW';
+}
+
+function slugifyProductTitle(title: string | null | undefined): string {
+  if (!title) return '';
+  const cleaned = String(title)
+    .replace(/\[[^\]]*\]|【[^】]*】|\([^)]*\)/g, ' ')
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .trim()
+    .replace(/[\s_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+  if (!cleaned) return '';
+  return Array.from(cleaned).slice(0, 60).join('').replace(/-+$/g, '');
+}
+
+function buildProductPathSegment(productId: string | number, product: any, locale: DetailLang): string {
+  const idStr = String(productId);
+  if (!product) return idStr;
+
+  const titleKo = String(product.title || product.TITLE || '');
+  const titleEn = String(product.title_en || product.TITLE_EN || '');
+  const titleJa = String(product.title_ja || product.TITLE_JA || '');
+
+  let rawTitle = '';
+  if (locale === 'en') {
+    const candidate = titleEn || titleKo;
+    if (candidate && !HANGUL_RE.test(candidate)) rawTitle = candidate;
+  } else if (locale === 'ja') {
+    const candidate = titleJa || titleKo;
+    if (candidate && !HANGUL_RE.test(candidate)) rawTitle = candidate;
+  } else {
+    rawTitle = titleKo;
+  }
+
+  const rawSlug = slugifyProductTitle(rawTitle);
+  if (!rawSlug) return idStr;
+
+  let encodedSlug = encodeURIComponent(rawSlug);
+  if (encodedSlug.length > MAX_ENCODED_SLUG_LEN) {
+    let acc = '';
+    for (const ch of Array.from(rawSlug)) {
+      if (encodeURIComponent(acc + ch).length > MAX_ENCODED_SLUG_LEN) break;
+      acc += ch;
+    }
+    const trimmed = acc.replace(/-+$/, '');
+    if (!trimmed) return idStr;
+    encodedSlug = encodeURIComponent(trimmed);
+  }
+
+  return `${idStr}-${encodedSlug}`;
+}
+
+export function saleplazaProductUrl(product: any, explicitId?: string): string {
+  const id = explicitId ?? String(product?.id ?? product?.ID ?? '');
+  if (!id) return 'https://saleplaza.com/kr';
+  const currency = resolveProductCurrency(
+    product?.currency ?? product?.CURRENCY,
+    product?.platform ?? product?.PLATFORM
+  );
+  const locale = langFromCurrency(currency);
+  const prefix = locale === 'en' ? '/en' : locale === 'ja' ? '/ja' : '/kr';
+  const segment = buildProductPathSegment(id, product, locale);
+  return `https://saleplaza.com${prefix}/${segment}`;
 }
 
 function formatMoney(amount: unknown, currency: string): string | null {
@@ -455,7 +524,7 @@ function formatProductDetail(product: any, id: string): string {
   push(label.platform, displayValue(product.platform || product.PLATFORM, label.none));
   push(label.category, displayValue(product.category || product.CATEGORY, label.none));
   push(label.image, image || label.none);
-  push(label.saleplaza, saleplazaProductUrl(id, currency));
+  push(label.saleplaza, saleplazaProductUrl(product, id));
   push(label.buyLink, displayValue(product.link || product.LINK, label.none));
   push(label.originalPrice, formatMoney(originalPrice, currency) || label.none);
   push(label.currentPrice, formatMoney(currentPrice, currency) || label.none);
