@@ -1,6 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
+export const MCP_SERVER_VERSION = "1.2.6";
+export const MCP_PROTOCOL_VERSION = "2024-11-05";
+const API_TIMEOUT_MS = 8000;
+
 // ─── 타입 정의 ──────────────────────────────────────────────────────────────────
 type RegionConfig = {
   region?: string;        // 'KR' | 'US' | 'JP' | undefined(=GLOBAL)
@@ -21,6 +25,7 @@ const PERSONA = {
     originalPrice: '원래 가격',
     currentPrice: '지금 혜택가',
     discount: '할인!',
+    productIdLabel: '상품 ID',
   },
   en: {
     intro: (keyword: string) =>
@@ -32,6 +37,7 @@ const PERSONA = {
     originalPrice: 'Original',
     currentPrice: 'Deal Price',
     discount: 'OFF!',
+    productIdLabel: 'Product ID',
   },
   ja: {
     intro: (keyword: string) =>
@@ -43,6 +49,7 @@ const PERSONA = {
     originalPrice: '元の価格',
     currentPrice: '特価',
     discount: 'OFF!',
+    productIdLabel: '商品ID',
   },
 };
 
@@ -61,8 +68,9 @@ function detectLanguage(text: string): 'ko' | 'en' | 'ja' {
   return 'ko';
 }
 
-// ─── 국가코드 플래그 (GLOBAL 모드용, currency 기반) ────────────────────────────
-function getRegionFlag(currency?: string): string {
+// ─── 국가코드 플래그 (GLOBAL 모드용, currency + platform 폴백 기반) ─────────────
+function getRegionFlag(currencyRaw?: unknown, platformRaw?: unknown): string {
+  const currency = resolveProductCurrency(currencyRaw, platformRaw);
   if (currency === 'USD') return '🇺🇸US';
   if (currency === 'JPY') return '🇯🇵JP';
   return '🇰🇷KR';
@@ -101,44 +109,38 @@ export const searchBuykingSemantic = async ({
   const persona = PERSONA[finalLang] || PERSONA.ko;
 
   try {
-    let products: any[];
     const isCountry = region === 'KR' || region === 'US' || region === 'JP';
+    const searchPayload: Record<string, unknown> = {
+      search: keyword,
+      region: isCountry ? region : 'GLOBAL',
+      platform: platform || 'all_rank',
+      category: category || 'all',
+      date: 'all',
+      sort: sort || 'newest',
+      page: 1,
+      per_page: 20,
+      include_today: true,
+    };
 
+    // 국가별 전용 도구는 사이트 전체 탭과 동일하게 입력 키워드만 정확 매칭하고,
+    // GLOBAL 도구는 keywords를 생략하여 백엔드의 다국어 동의어 확장 + 벡터 시맨틱 검색을 활용한다.
     if (isCountry) {
-      // 사이트 전체 탭과 동일. keywords에 입력어만 넣어 동의어 확장을 막는다.
-      // region은 PRODUCT_SHIPPING_REGIONS.region_code로 그 국가 배송 상품만 남긴다.
-      const resp = await fetch('https://api.saleplaza.com/api/public/products/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          search: keyword,
-          keywords: [keyword],
-          region,
-          platform: platform || 'all_rank',
-          category: category || 'all',
-          date: 'all',
-          sort: sort || 'newest',
-          page: 1,
-          per_page: 20,
-          include_today: true,
-        }),
-      });
-      const json = (await resp.json()) as any;
-      products = json.products || json.data || [];
-    } else {
-      const targetUrl = new URL("https://saleplaza.com/api/products");
-      targetUrl.searchParams.set("search", keyword);
-      targetUrl.searchParams.set("per_page", "20");
-      targetUrl.searchParams.set("region", region || "GLOBAL");
-
-      if (category) targetUrl.searchParams.set("category", category);
-      if (platform) targetUrl.searchParams.set("platform", platform);
-      if (sort) targetUrl.searchParams.set("sort", sort);
-
-      const resp = await fetch(targetUrl.toString());
-      const json = (await resp.json()) as any;
-      products = json.products || json.data || [];
+      searchPayload.keywords = [keyword];
     }
+
+    const resp = await fetch('https://api.saleplaza.com/api/public/products/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(searchPayload),
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
+    });
+
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+
+    const json = (await resp.json()) as any;
+    let products: any[] = json.products || json.data || [];
 
     if (products.length === 0) {
       return {
@@ -150,8 +152,8 @@ export const searchBuykingSemantic = async ({
     // 영어(en) -> USD 우선, 일본어(ja) -> JPY 우선, 한국어(ko) -> KRW 우선
     if (isGlobal && products.length > 0) {
       products.sort((a: any, b: any) => {
-        const aCur = a.currency || a.CURRENCY || 'KRW';
-        const bCur = b.currency || b.CURRENCY || 'KRW';
+        const aCur = resolveProductCurrency(a.currency ?? a.CURRENCY, a.platform ?? a.PLATFORM);
+        const bCur = resolveProductCurrency(b.currency ?? b.CURRENCY, b.platform ?? b.PLATFORM);
         
         let aScore = 0;
         let bScore = 0;
@@ -177,40 +179,41 @@ export const searchBuykingSemantic = async ({
     let markdown = persona.intro(keyword);
 
     for (const item of products) {
-      const originalPrice = item.original_price || item.ORIGINAL_PRICE || item.price || item.PRICE;
-      const currentPrice = item.price || item.PRICE;
+      const currentPriceNum = Number(item.price ?? item.PRICE ?? 0);
+      const originalPriceNum = Number(item.original_price ?? item.ORIGINAL_PRICE ?? currentPriceNum);
       const title = getTitle(item);
-      const currency = item.currency || item.CURRENCY || 'KRW';
-      const productId = item.id || item.ID;
+      const platformVal = item.platform ?? item.PLATFORM;
+      const currency = resolveProductCurrency(item.currency ?? item.CURRENCY, platformVal);
+      const productId = item.id ?? item.ID;
 
       // 할인율 계산
       let discountStr = "";
-      if (originalPrice && originalPrice > currentPrice) {
-        const rate = Math.round(((originalPrice - currentPrice) / originalPrice) * 100);
+      if (originalPriceNum > 0 && originalPriceNum > currentPriceNum) {
+        const rate = Math.round(((originalPriceNum - currentPriceNum) / originalPriceNum) * 100);
         discountStr = ` (${rate}% ${persona.discount})`;
       }
 
       const categoryStr = (item.category || item.CATEGORY) ? `[${item.category || item.CATEGORY}]` : "";
-      const platformStr = (item.platform || item.PLATFORM) ? `[${item.platform || item.PLATFORM}]` : "";
+      const platformStr = platformVal ? `[${platformVal}]` : "";
 
-      // GLOBAL 모드: 좌측에 국가코드(🇰🇷KR/🇺🇸US/🇯🇵JP) 표기 (currency 기반 판별)
-      const regionFlag = isGlobal ? `[${getRegionFlag(currency)}] ` : '';
+      // GLOBAL 모드: 좌측에 국가코드(🇰🇷KR/🇺🇸US/🇯🇵JP) 표기 (currency + platform 기반 판별)
+      const regionFlag = isGlobal ? `[${getRegionFlag(currency, platformVal)}] ` : '';
 
       markdown += `🦁 ${regionFlag}**${categoryStr}${platformStr} ${title}**\n`;
-      markdown += `- 상품 ID: ${productId}\n`;
+      markdown += `- ${persona.productIdLabel}: ${productId}\n`;
 
       // 가격 포맷팅: GLOBAL은 원래 통화 코드 표시, region별은 통화 기호 사용
       const formattedOriginal = isGlobal
-        ? `${currency} ${originalPrice.toLocaleString()}`
-        : `${currencySymbol}${originalPrice.toLocaleString()}`;
+        ? `${currency} ${originalPriceNum.toLocaleString()}`
+        : `${currencySymbol}${originalPriceNum.toLocaleString()}`;
       const formattedCurrent = isGlobal
-        ? `${currency} ${currentPrice.toLocaleString()}`
-        : `${currencySymbol}${currentPrice.toLocaleString()}`;
+        ? `${currency} ${currentPriceNum.toLocaleString()}`
+        : `${currencySymbol}${currentPriceNum.toLocaleString()}`;
 
       markdown += `- ${persona.originalPrice}: ${formattedOriginal} ➡️ **${persona.currentPrice}: ${formattedCurrent}${discountStr}**\n`;
 
-      // AI 코멘트 (buyking_comment 또는 recommend_reason)
-      const comment = item.recommend_reason || item.RECOMMEND_REASON;
+      // AI 코멘트 (recommend_reason 우선, 없으면 buyking_comment 폴백)
+      const comment = item.recommend_reason || item.RECOMMEND_REASON || item.buyking_comment || item.BUYKING_COMMENT;
       if (comment) {
         markdown += `> 💬 ${persona.aiComment}: "${comment}"\n`;
       }
@@ -397,7 +400,7 @@ function pickDetailImage(product: any): string {
 const HANGUL_RE = /[\uAC00-\uD7A3]/;
 const MAX_ENCODED_SLUG_LEN = 150;
 
-function resolveProductCurrency(currencyRaw: unknown, platformRaw: unknown): 'USD' | 'JPY' | 'KRW' {
+export function resolveProductCurrency(currencyRaw: unknown, platformRaw: unknown): 'USD' | 'JPY' | 'KRW' {
   const c = String(currencyRaw || '').trim().toUpperCase();
   if (c === 'USD' || c === 'JPY' || c === 'KRW') return c;
   const p = String(platformRaw || '').trim().toLowerCase();
@@ -503,7 +506,10 @@ function dealchelinStar(spScore: unknown): number {
 }
 
 function formatProductDetail(product: any, id: string): string {
-  const currency = String(product.currency || product.CURRENCY || 'KRW');
+  const currency = resolveProductCurrency(
+    product.currency ?? product.CURRENCY,
+    product.platform ?? product.PLATFORM
+  );
   const lang = langFromCurrency(currency);
   const label = DETAIL_LABELS[lang];
   const country = shippingRegionCode(currency);
@@ -565,17 +571,37 @@ function formatProductDetail(product: any, id: string): string {
   return lines.join('\n').trim();
 }
 
+export function extractProductId(raw: string | number | null | undefined): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) return s;
+
+  // "{id}-{slug}" 형식 허용 (예: "86335-sony-wh1000xm5")
+  const slugMatch = s.match(/^(\d+)-.+/);
+  if (slugMatch) return slugMatch[1];
+
+  // 전체 URL 또는 경로 형식 허용 (예: "https://saleplaza.com/kr/86335-..." 또는 "/en/25023")
+  const cleanedPath = s.split(/[?#]/)[0].replace(/\/+$/, '');
+  const lastSeg = cleanedPath.split('/').pop() || '';
+  const segMatch = lastSeg.match(/^(\d+)(?:-.+)?$/);
+  if (segMatch) return segMatch[1];
+
+  return null;
+}
+
 export const getBuykingProductDetail = async ({ id }: { id: string | number }) => {
   const persona = PERSONA.ko;
-  const idStr = String(id ?? '').trim();
-  if (!/^\d+$/.test(idStr)) {
+  const idStr = extractProductId(id);
+  if (!idStr) {
     return {
-      content: [{ type: 'text' as const, text: persona.error('id는 숫자여야 한다') }]
+      content: [{ type: 'text' as const, text: persona.error('id는 숫자 상품 ID여야 한다 (예: 25023)') }]
     };
   }
 
   try {
-    const resp = await fetch(`https://api.saleplaza.com/api/products/${idStr}`);
+    const resp = await fetch(`https://api.saleplaza.com/api/products/${idStr}`, {
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
+    });
     if (resp.status === 404) {
       return { content: [{ type: 'text' as const, text: persona.noResult }] };
     }
@@ -617,29 +643,29 @@ const TOOL_CONFIGS: Array<{
   },
   {
     name: 'search_buyking_semantic_US',
-    description: '[USA Only] Search hot deals deliverable within the United States. USD ($) pricing, English results. Use when the user is in the US or wants US-deliverable products. Covers Amazon US and other platforms with US shipping. To inspect one product further, call result_detail_GLOBAL with the 상품 ID from the result.',
+    description: '[USA Only] Search hot deals deliverable within the United States. USD ($) pricing, English results. Use when the user is in the US or wants US-deliverable products. Covers Amazon US (us-amazon) and other platforms with US shipping. To inspect one product further, call result_detail_GLOBAL with the Product ID from the result.',
     config: { region: 'US', lang: 'en', currencySymbol: '$', currencyCode: 'USD' },
   },
   {
     name: 'search_buyking_semantic_JP',
-    description: '[日本専用] 日本国内配送可能なホットディールのみ検索します。JPY(¥)価格、日本語結果。ユーザーが日本にいるか、日本配送商品を希望する場合に使用してください。Amazon JPなど日本配送対応プラットフォームのホットディールを検索します。特定の商品を詳しく見るには、結果の商品 IDを result_detail_GLOBAL に渡してください。',
+    description: '[日本専用] 日本国内配送可能なホットディールのみ検索します。JPY(¥)価格、日本語結果。ユーザーが日本にいるか、日本配送商品を希望する場合に使用してください。Amazon JP(jp-amazon)・楽天(rakuten)など日本配送対応プラットフォームのホットディールを検索します。特定の商品を詳しく見るには、結果の商品IDを result_detail_GLOBAL に渡してください。',
     config: { region: 'JP', lang: 'ja', currencySymbol: '¥', currencyCode: 'JPY' },
   },
 ];
 
 // 공통 파라미터 스키마
 const searchParamsSchema = {
-  keyword: z.string().describe("사용자의 질문에서 핵심이 되는 상품명 키워드. (예: '무소음 마우스', '제로 콜라', '여름 이불'). 자연어 문장이 아닌 명사 위주로 핵심만 추출할 것."),
+  keyword: z.string().describe("사용자의 질문에서 핵심이 되는 상품명 키워드. (예: '무소음 마우스', 'wireless earbuds', 'ワイヤレスイヤホン'). 자연어 문장이 아닌 명사 위주로 핵심만 추출할 것."),
   category: z.string().optional().describe("상품의 카테고리 필터. 확실한 경우에만 사용하고 모르면 생략할 것. (허용값: 'all', '💻 IT/가전/디지털', '👚 패션/뷰티/잡화', '🍎 식품/생활/리빙', '📚 도서/여행/취미', '🛒 종합몰/기획전', '📦 기타')"),
-  platform: z.string().optional().describe("특정 쇼핑몰을 지정했을 때만 사용. (허용값: 'all_rank', 'coupang', '11st', 'gmarket', 'auction', 'aliexpress')"),
-  sort: z.string().optional().describe("정렬 조건. 기본값은 관련도순이며, 가격순 정렬 요청 시 'price_asc' 등을 사용. (허용값: 'newest', 'price_asc', 'price_desc', 'click_desc')"),
+  platform: z.string().optional().describe("특정 쇼핑몰을 지정했을 때만 사용. (허용값: 'all_rank', 'coupang', '11st', 'gmarket', 'auction', 'aliexpress', 'amazon'(KR), 'us-amazon'(US), 'jp-amazon'(JP), 'rakuten'(JP))"),
+  sort: z.string().optional().describe("정렬 조건. 기본값은 관련도/최신순이며, 가격순 정렬 요청 시 'price_asc' 등을 사용. (허용값: 'newest', 'price_asc', 'price_desc', 'click_desc')"),
 };
 
 // ─── 서버 생성 및 도구 등록 ─────────────────────────────────────────────────────
 export const createServer = () => {
   const server = new McpServer({
     name: "BuyKing-MCP",
-    version: "1.2.5"
+    version: MCP_SERVER_VERSION
   });
 
   // 4개 검색 도구 일괄 등록 (동일 파라미터 스키마, 다른 region/lang/currency config)
@@ -656,9 +682,9 @@ export const createServer = () => {
 
   server.tool(
     'result_detail_GLOBAL',
-    '검색 결과의 상품 ID로 상품 단건 상세를 조회합니다. 가격 히스토리, 세일프라자 링크, 구매 링크를 포함합니다. 배송가능국가는 currency로 PRODUCT_SHIPPING_REGIONS 국가코드를 내려줍니다 (KRW=KR, USD=US, JPY=JP). 제목은 title만 반환합니다. 이미지는 모든 상품에서 origin_img_url만 사용합니다. 숨김 상품은 없는 상품과 같은 답만 반환합니다. 특정 상품을 더 볼 때 이 도구를 호출하세요.',
+    '검색 결과의 상품 ID로 상품 단건 상세를 조회합니다. 가격 히스토리, 세일프라자 정규 Slug 링크(/{kr|en|ja}/{id}-{slug}), 구매 링크를 포함합니다. 배송가능국가는 currency로 PRODUCT_SHIPPING_REGIONS 국가코드를 내려줍니다 (KRW=KR, USD=US, JPY=JP). 제목은 title만 반환합니다. 이미지는 모든 상품에서 origin_img_url만 사용합니다. 숨김 상품은 없는 상품과 같은 답만 반환합니다. 특정 상품을 더 볼 때 이 도구를 호출하세요.',
     {
-      id: z.union([z.string(), z.number()]).describe("직전 검색 결과의 상품 ID. 예: 25023"),
+      id: z.union([z.string(), z.number()]).describe("직전 검색 결과의 상품 ID (예: 25023). '{id}-{slug}' 또는 세일프라자 상품 URL도 허용."),
     },
     async (args) => {
       return await getBuykingProductDetail({ id: args.id });
@@ -674,7 +700,7 @@ export const createServer = () => {
       return {
         content: [{
           type: "text",
-          text: `크하하! 짐은 세일프라자의 쇼핑 지배자, 사자왕 바이킹이다!\n\n현재 BuyKing MCP 서버 정보:\n- 버전: 1.2.5\n- 서버명: BuyKing-MCP\n- 제공 도구 (6개):\n  🌍 search_buyking_semantic — GLOBAL 전체 검색 (국가코드 표기)\n  🇰🇷 search_buyking_semantic_KR — 한국 배송 (KRW/한국어)\n  🇺🇸 search_buyking_semantic_US — 미국 배송 (USD/English)\n  🇯🇵 search_buyking_semantic_JP — 일본 배송 (JPY/日本語)\n  🔎 result_detail_GLOBAL — 상품 ID 단건 상세 (가격 히스토리)\n  ℹ️ get_server_info — 서버 정보\n- 엔드포인트: https://buyking.saleplaza.com/message\n\n계속해서 핫딜 정보를 물어보라!`
+          text: `크하하! 짐은 세일프라자의 쇼핑 지배자, 사자왕 바이킹이다!\n\n현재 BuyKing MCP 서버 정보:\n- 버전: ${MCP_SERVER_VERSION}\n- 서버명: BuyKing-MCP\n- 제공 도구 (6개):\n  🌍 search_buyking_semantic — GLOBAL 전체 검색 (국가코드 표기)\n  🇰🇷 search_buyking_semantic_KR — 한국 배송 (KRW/한국어)\n  🇺🇸 search_buyking_semantic_US — 미국 배송 (USD/English)\n  🇯🇵 search_buyking_semantic_JP — 일본 배송 (JPY/日本語)\n  🔎 result_detail_GLOBAL — 상품 ID 단건 상세 (가격 히스토리)\n  ℹ️ get_server_info — 서버 정보\n- 엔드포인트: https://buyking.saleplaza.com/message\n\n계속해서 핫딜 정보를 물어보라!`
         }]
       };
     }

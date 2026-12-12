@@ -1,8 +1,48 @@
 import { DAILY_LIMIT } from "./ip-rate-limit.js";
-import { createServer, getBuykingProductDetail, searchBuykingSemantic } from "./server.js";
+import {
+  MCP_PROTOCOL_VERSION,
+  MCP_SERVER_VERSION,
+  createServer,
+  getBuykingProductDetail,
+  searchBuykingSemantic,
+} from "./server.js";
 import { IpRateLimiter } from "./ip-rate-limiter.js";
 
-export { IpRateLimiter };
+export { IpRateLimiter, createServer };
+
+const SUPPORTED_PROTOCOL_VERSIONS = new Set([
+  "2024-11-05",
+  "2025-03-26",
+  "2025-06-18",
+]);
+
+const CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version",
+  "Access-Control-Expose-Headers": "Retry-After, Mcp-Session-Id",
+};
+
+function jsonResponse(payload: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...CORS_HEADERS,
+      ...(extraHeaders || {}),
+    },
+  });
+}
+
+function textResponse(body: string, status = 200): Response {
+  return new Response(body, {
+    status,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      ...CORS_HEADERS,
+    },
+  });
+}
 
 const PRODUCT_TOOLS = new Set([
   "search_buyking_semantic",
@@ -16,17 +56,15 @@ function rateLimitResponse(id: unknown, decision: { scope: "minute" | "day"; ret
   const message = decision.scope === "day"
     ? `크하하! 이 IP는 하루에 상품 조회 ${DAILY_LIMIT}번까지만 할 수 있다. 한국시간 자정 이후에 다시 오라.`
     : "크하하! 이 IP는 1분에 30번까지만 호출할 수 있다. 잠시 후 다시 오라.";
-  return new Response(JSON.stringify({
-    jsonrpc: "2.0",
-    id: id ?? null,
-    error: { code: -32029, message },
-  }), {
-    status: 429,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Retry-After": String(decision.retryAfter),
+  return jsonResponse(
+    {
+      jsonrpc: "2.0",
+      id: id ?? null,
+      error: { code: -32029, message },
     },
-  });
+    429,
+    { "Retry-After": String(decision.retryAfter) }
+  );
 }
 
 async function enforceRateLimit(request: Request, env: any, countDaily: boolean, id: unknown): Promise<Response | null> {
@@ -53,10 +91,16 @@ const TOOL_REGION_MAP: Record<string, {
 };
 
 // ─── 서버 정보 응답 (get_server_info 공통) ─────────────────────────────────────
-const SERVER_INFO_TEXT = `Roar! I am BuyKing, the Shopping Conqueror of Saleplaza!\n\nBuyKing MCP Server Info:\n- Version: 1.2.5\n- Server: BuyKing-MCP\n- Tools (6):\n  🌍 search_buyking_semantic — Global search across all markets\n  🇰🇷 search_buyking_semantic_KR — Korea delivery (KRW/Korean)\n  🇺🇸 search_buyking_semantic_US — US delivery (USD/English)\n  🇯🇵 search_buyking_semantic_JP — Japan delivery (JPY/Japanese)\n  🔎 result_detail_GLOBAL — Product detail by ID (price history)\n  ℹ️ get_server_info — Server info\n- Endpoint: https://buyking.saleplaza.com/message\n\nAsk me for hot deals anytime!`;
+const SERVER_INFO_TEXT = `Roar! I am BuyKing, the Shopping Conqueror of Saleplaza!\n\nBuyKing MCP Server Info:\n- Version: ${MCP_SERVER_VERSION}\n- Server: BuyKing-MCP\n- Tools (6):\n  🌍 search_buyking_semantic — Global search across all markets\n  🇰🇷 search_buyking_semantic_KR — Korea delivery (KRW/Korean)\n  🇺🇸 search_buyking_semantic_US — US delivery (USD/English)\n  🇯🇵 search_buyking_semantic_JP — Japan delivery (JPY/Japanese)\n  🔎 result_detail_GLOBAL — Product detail by ID (price history)\n  ℹ️ get_server_info — Server info\n- Endpoint: https://buyking.saleplaza.com/message\n\nAsk me for hot deals anytime!`;
+
+const PLATFORM_ENUM_DESC = "Platform filter (optional): all_rank, coupang, 11st, gmarket, auction, aliexpress, amazon (KR), us-amazon (US), jp-amazon (JP), rakuten (JP)";
 
 export default {
   async fetch(request: Request, env: any, ctx: any): Promise<Response> {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
     const url = new URL(request.url);
 
     // ─── 1. AI SEO: robots.txt (AI 크롤러 명시적 허용) ────────────────────────
@@ -64,7 +108,7 @@ export default {
       const robotsText = `User-agent: *
 Allow: /
 `;
-      return new Response(robotsText, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      return textResponse(robotsText);
     }
 
     // ─── 2. AI SEO: llms.txt (AI 크롤러용 마크다운 안내서) ────────────────────
@@ -81,7 +125,7 @@ Allow: /
 - \`search_buyking_semantic_JP\`: [日本] 日本配送可能ホットディールのみ。JPY(¥)、日本語結果。
 
 ### 상세 도구 (1개)
-- \`result_detail_GLOBAL\`: 검색 결과의 상품 ID로 단건 상세와 가격 히스토리를 조회합니다. 국가 구분은 currency(KRW/USD/JPY) 기준입니다.
+- \`result_detail_GLOBAL\`: 검색 결과의 상품 ID로 단건 상세와 가격 히스토리를 조회합니다. 국가 구분은 currency(KRW/USD/JPY) 기준이며 세일프라자 정규 URL(\`https://saleplaza.com/{kr|en|ja}/{id}-{slug}\`)을 반환합니다.
 
 ### 유틸리티 도구 (1개)
 - \`get_server_info\`: BuyKing MCP 서버 버전/상태 정보를 반환합니다.
@@ -90,26 +134,26 @@ Allow: /
 모든 검색 도구는 동일한 파라미터를 지원합니다:
 - \`keyword\` (필수): 검색 키워드 (예: "무소음 마우스", "wireless earbuds", "ワイヤレスイヤホン")
 - \`category\` (선택): 카테고리 필터
-- \`platform\` (선택): 쇼핑몰 필터
-- \`sort\` (선택): 정렬 조건
+- \`platform\` (선택): 쇼핑몰 필터 (all_rank, coupang, 11st, gmarket, auction, aliexpress, amazon, us-amazon, jp-amazon, rakuten)
+- \`sort\` (선택): 정렬 조건 (newest, price_asc, price_desc, click_desc)
 
 \`result_detail_GLOBAL\` 파라미터:
-- \`id\` (필수): 검색 결과의 상품 ID
+- \`id\` (필수): 검색 결과의 상품 ID (숫자 ID, \`{id}-{slug}\`, 또는 세일프라자 상품 URL)
 
 ## 연결 방법
 - 이 서버는 MCP 프로토콜을 준수합니다.
 - 서버 정보는 \`/.well-known/mcp.json\`을 참조하십시오.
 `;
-      return new Response(llmsText, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      return textResponse(llmsText);
     }
 
     // ─── 3. AI SEO: .well-known/mcp.json (MCP 디스커버리) ─────────────────────
     if (request.method === "GET" && url.pathname === "/.well-known/mcp.json") {
       const mcpJson = {
-        "mcpVersion": "2024-11-05",
+        "mcpVersion": MCP_PROTOCOL_VERSION,
         "server": {
           "name": "buyking-mcp",
-          "version": "1.2.5",
+          "version": MCP_SERVER_VERSION,
           "description": "세일프라자 AI 사자왕 바이킹의 핫딜 시맨틱 검색 서버 (글로벌/한국/미국/일본 지원)"
         },
         "endpoints": {
@@ -124,7 +168,12 @@ Allow: /
           { "name": "get_server_info", "description": "서버 버전/상태 정보 반환" }
         ]
       };
-      return new Response(JSON.stringify(mcpJson, null, 2), { headers: { "Content-Type": "application/json; charset=utf-8" } });
+      return new Response(JSON.stringify(mcpJson, null, 2), {
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          ...CORS_HEADERS,
+        },
+      });
     }
     
     // ─── 4. MCP JSON-RPC 엔드포인트 ──────────────────────────────────────────
@@ -132,48 +181,100 @@ Allow: /
       let body: any;
       try {
         body = await request.json();
-      } catch (e: any) {
+      } catch {
         const blocked = await enforceRateLimit(request, env, false, null);
         if (blocked) return blocked;
-        return new Response(e.message, { status: 500 });
+        return jsonResponse(
+          { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+          400
+        );
       }
 
-      const toolName = body?.method === "tools/call" ? body?.params?.name : undefined;
+      if (!body || typeof body !== "object" || typeof body.method !== "string") {
+        const blocked = await enforceRateLimit(request, env, false, body?.id ?? null);
+        if (blocked) return blocked;
+        return jsonResponse(
+          { jsonrpc: "2.0", id: body?.id ?? null, error: { code: -32600, message: "Invalid Request" } },
+          400
+        );
+      }
+
+      const method: string = body.method;
+      const toolName = method === "tools/call" ? body?.params?.name : undefined;
       const countDaily = typeof toolName === "string" && PRODUCT_TOOLS.has(toolName);
       const blocked = await enforceRateLimit(request, env, countDaily, body?.id);
       if (blocked) return blocked;
 
       try {
-        if ((body as any)?.method === "tools/list") {
-          return new Response(JSON.stringify({
+        // MCP JSON-RPC Notifications (no response body expected)
+        if (method.startsWith("notifications/") || (body.id === undefined && method === "initialized")) {
+          return new Response(null, { status: 202, headers: CORS_HEADERS });
+        }
+
+        // MCP Standard Handshake: initialize
+        if (method === "initialize") {
+          const clientProtocol = typeof body?.params?.protocolVersion === "string"
+            ? body.params.protocolVersion
+            : MCP_PROTOCOL_VERSION;
+          const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.has(clientProtocol)
+            ? clientProtocol
+            : MCP_PROTOCOL_VERSION;
+
+          return jsonResponse({
             jsonrpc: "2.0",
-            id: (body as any).id,
+            id: body.id ?? null,
+            result: {
+              protocolVersion: negotiatedVersion,
+              capabilities: {
+                tools: {},
+              },
+              serverInfo: {
+                name: "BuyKing-MCP",
+                version: MCP_SERVER_VERSION,
+              },
+            },
+          });
+        }
+
+        // MCP Liveness Check: ping
+        if (method === "ping") {
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id ?? null,
+            result: {},
+          });
+        }
+
+        if (method === "tools/list") {
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: body.id ?? null,
             result: {
               tools: [
                 {
                   name: "search_buyking_semantic",
-                  description: "[GLOBAL] Semantically search hot deals worldwide across all markets (KR/US/JP). Each result is labeled with a shipping country code. Supports Korean, English, and Japanese keywords with smart language-priority sorting. To inspect one product, call result_detail_GLOBAL with its 상품 ID.",
-                  inputSchema: { type: "object", properties: { keyword: { type: "string", description: "Product keyword to search (e.g., 'wireless mouse', '무선 마우스', 'ワイヤレスマウス')" }, category: { type: "string", description: "Category filter (optional)" }, platform: { type: "string", description: "Platform filter (optional): coupang, 11st, gmarket, aliexpress" }, sort: { type: "string", description: "Sort order (optional): newest, price_asc, price_desc, click_desc" } }, required: ["keyword"] }
+                  description: "[GLOBAL] Semantically search hot deals worldwide across all markets (KR/US/JP). Each result is labeled with a shipping country code. Supports Korean, English, and Japanese keywords with smart language-priority sorting. To inspect one product, call result_detail_GLOBAL with its Product ID.",
+                  inputSchema: { type: "object", properties: { keyword: { type: "string", description: "Product keyword to search (e.g., 'wireless mouse', '무선 마우스', 'ワイヤレスマウス')" }, category: { type: "string", description: "Category filter (optional)" }, platform: { type: "string", description: PLATFORM_ENUM_DESC }, sort: { type: "string", description: "Sort order (optional): newest, price_asc, price_desc, click_desc" } }, required: ["keyword"] }
                 },
                 {
                   name: "search_buyking_semantic_KR",
                   description: "[KOREA] Search hot deals deliverable within South Korea. Returns KRW(₩) pricing and Korean product information. To inspect one product, call result_detail_GLOBAL with its 상품 ID.",
-                  inputSchema: { type: "object", properties: { keyword: { type: "string", description: "Product keyword to search" }, category: { type: "string" }, platform: { type: "string" }, sort: { type: "string" } }, required: ["keyword"] }
+                  inputSchema: { type: "object", properties: { keyword: { type: "string", description: "Product keyword to search" }, category: { type: "string" }, platform: { type: "string", description: PLATFORM_ENUM_DESC }, sort: { type: "string" } }, required: ["keyword"] }
                 },
                 {
                   name: "search_buyking_semantic_US",
-                  description: "[USA] Search hot deals deliverable within the United States. Returns USD($) pricing and English product information. To inspect one product, call result_detail_GLOBAL with its 상품 ID.",
-                  inputSchema: { type: "object", properties: { keyword: { type: "string", description: "Product keyword to search" }, category: { type: "string" }, platform: { type: "string" }, sort: { type: "string" } }, required: ["keyword"] }
+                  description: "[USA] Search hot deals deliverable within the United States. Returns USD($) pricing and English product information. To inspect one product, call result_detail_GLOBAL with its Product ID.",
+                  inputSchema: { type: "object", properties: { keyword: { type: "string", description: "Product keyword to search" }, category: { type: "string" }, platform: { type: "string", description: PLATFORM_ENUM_DESC }, sort: { type: "string" } }, required: ["keyword"] }
                 },
                 {
                   name: "search_buyking_semantic_JP",
-                  description: "[JAPAN] Search hot deals deliverable within Japan. Returns JPY(¥) pricing and Japanese product information. To inspect one product, call result_detail_GLOBAL with its 상품 ID.",
-                  inputSchema: { type: "object", properties: { keyword: { type: "string", description: "Product keyword to search" }, category: { type: "string" }, platform: { type: "string" }, sort: { type: "string" } }, required: ["keyword"] }
+                  description: "[JAPAN] Search hot deals deliverable within Japan. Returns JPY(¥) pricing and Japanese product information. To inspect one product, call result_detail_GLOBAL with its 商品ID.",
+                  inputSchema: { type: "object", properties: { keyword: { type: "string", description: "Product keyword to search" }, category: { type: "string" }, platform: { type: "string", description: PLATFORM_ENUM_DESC }, sort: { type: "string" } }, required: ["keyword"] }
                 },
                 {
                   name: "result_detail_GLOBAL",
-                  description: "Fetch one product by the 상품 ID from a previous search. Returns price history, Saleplaza link, and the store buy link. Country is determined only by currency (KRW Korea, USD United States, JPY Japan). Hidden products are answered as not found.",
-                  inputSchema: { type: "object", properties: { id: { type: "string", description: "Product ID from the previous search result, e.g. 25023" } }, required: ["id"] }
+                  description: "Fetch one product by the Product ID from a previous search. Returns price history, canonical Saleplaza link (/{kr|en|ja}/{id}-{slug}), and the store buy link. Country is determined by currency (KRW Korea, USD United States, JPY Japan). Hidden products are answered as not found.",
+                  inputSchema: { type: "object", properties: { id: { type: "string", description: "Product ID from the previous search result (e.g., '25023'). Also accepts '{id}-{slug}' or full Saleplaza product URL." } }, required: ["id"] }
                 },
                 {
                   name: "get_server_info",
@@ -182,52 +283,79 @@ Allow: /
                 }
               ]
             }
-          }), { headers: { "Content-Type": "application/json; charset=utf-8" } });
+          });
         }
 
-        if ((body as any)?.method === "tools/call") {
-          const toolName = (body as any)?.params?.name;
-          const args = (body as any).params.arguments;
+        if (method === "tools/call") {
+          const args = (body?.params?.arguments && typeof body.params.arguments === "object")
+            ? body.params.arguments
+            : {};
           
           // 4개 검색 도구 동적 매핑
           if (toolName && toolName in TOOL_REGION_MAP) {
             const config = TOOL_REGION_MAP[toolName];
             const result = await searchBuykingSemantic({ ...args, ...config });
             
-            return new Response(JSON.stringify({
+            return jsonResponse({
               jsonrpc: "2.0",
-              id: (body as any).id,
-              result: result
-            }), { headers: { "Content-Type": "application/json; charset=utf-8" } });
+              id: body.id ?? null,
+              result,
+            });
           }
           
           if (toolName === "result_detail_GLOBAL") {
             const result = await getBuykingProductDetail({ id: args?.id });
-            return new Response(JSON.stringify({
+            return jsonResponse({
               jsonrpc: "2.0",
-              id: (body as any).id,
-              result: result
-            }), { headers: { "Content-Type": "application/json; charset=utf-8" } });
+              id: body.id ?? null,
+              result,
+            });
           }
 
           // 서버 정보 도구
           if (toolName === "get_server_info") {
-            return new Response(JSON.stringify({
+            return jsonResponse({
               jsonrpc: "2.0",
-              id: (body as any).id,
+              id: body.id ?? null,
               result: {
                 content: [{ type: "text", text: SERVER_INFO_TEXT }]
               }
-            }), { headers: { "Content-Type": "application/json; charset=utf-8" } });
+            });
           }
+
+          return jsonResponse(
+            {
+              jsonrpc: "2.0",
+              id: body.id ?? null,
+              error: { code: -32602, message: `Unknown tool: ${String(toolName ?? "")}` },
+            },
+            400
+          );
         }
 
-        return new Response("Method not found", { status: 404 });
+        return jsonResponse(
+          {
+            jsonrpc: "2.0",
+            id: body.id ?? null,
+            error: { code: -32601, message: `Method not found: ${method}` },
+          },
+          404
+        );
       } catch (e: any) {
-        return new Response(e.message, { status: 500 });
+        return jsonResponse(
+          {
+            jsonrpc: "2.0",
+            id: body?.id ?? null,
+            error: { code: -32603, message: e?.message || "Internal error" },
+          },
+          500
+        );
       }
     }
 
-    return new Response("BuyKing MCP Server v1.2.5 running on Cloudflare Workers. Use /message for JSON-RPC.", { status: 200 });
+    return textResponse(
+      `BuyKing MCP Server v${MCP_SERVER_VERSION} running on Cloudflare Workers. Use /message for JSON-RPC.`,
+      200
+    );
   }
 };

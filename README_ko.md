@@ -13,19 +13,19 @@
 
 ## 🚀 기능
 
-### ✨ [v1.2.5] 상품 상세 (`result_detail_GLOBAL`)
+### ✨ [v1.2.6] 상품 상세 (`result_detail_GLOBAL`) 및 정규 Slug URL
 
-검색 결과에 상품 ID 줄이 붙어, 그s상품 하나만 이어서 조회할 수 있습니다. 제목은 모든 국가에서 `title`만 사용합니다.
+검색 결과에 언어별 상품 ID 줄(`상품 ID` / `Product ID` / `商品ID`)이 붙어, 그 상품 하나만 이어서 조회할 수 있습니다. 제목은 모든 국가에서 `title`만 사용하며, 모든 세일프라자 상품 링크는 국가 프리픽스가 포함된 정규 Slug URL(`/{kr|en|ja}/{id}-{slug}`)로 제공됩니다.
 
 **언제 호출하나**
 
 1. 먼저 검색 도구를 호출합니다 (`search_buyking_semantic`, `search_buyking_semantic_KR`, `search_buyking_semantic_US`, `search_buyking_semantic_JP`).
-2. 각 결과에 `- 상품 ID: {id}`가 있습니다. 예: `25023`.
+2. 각 결과에 `- 상품 ID: {id}`(또는 `Product ID` / `商品ID`)가 있습니다. 예: `25023`.
 3. 그 상품의 가격 히스토리, 구매 링크, 이미지, 점수가 필요할 때만 `result_detail_GLOBAL`을 호출합니다. 새 키워드 검색에는 쓰지 않습니다.
 
 **어떻게 호출하나**
 
-도구 이름은 `result_detail_GLOBAL`입니다. 인자 `id`는 필수이며 `상품 ID`의 숫자입니다.
+도구 이름은 `result_detail_GLOBAL`입니다. 인자 `id`는 필수이며 숫자 ID(`"25023"`), `"{id}-{slug}"`, 또는 세일프라자 상품 URL을 허용합니다.
 
 ```bash
 curl -X POST https://buyking.saleplaza.com/message \
@@ -47,9 +47,9 @@ curl -X POST https://buyking.saleplaza.com/message \
 - 배송가능국가는 `currency`로 나눈 `PRODUCT_SHIPPING_REGIONS` 국가코드입니다. `KRW`는 `KR`, `USD`는 `US`, `JPY`는 `JP`입니다. 항목 이름도 그 통화에 맞춥니다 (한국어, 영어, 일본어).
 - 제목은 항상 `title`입니다. `title_en`, `title_ja`는 반환하지 않습니다.
 - 이미지는 아마존이 아닌 상품도 항상 `origin_img_url`만 씁니다. `image` 컬럼은 반환하지 않습니다. `origin_img_url`이 비어 있으면 이미지 줄은 "없음"입니다.
-- 세일프라자 페이지는 `KRW`가 `https://saleplaza.com/{id}`, `USD`가 `https://saleplaza.com/en/{id}`, `JPY`가 `https://saleplaza.com/ja/{id}`입니다. 구매 링크는 `link` 컬럼입니다.
+- 세일프라자 페이지는 `KRW`가 `https://saleplaza.com/kr/{id}-{slug}`, `USD`가 `https://saleplaza.com/en/{id}-{slug}`, `JPY`가 `https://saleplaza.com/ja/{id}-{slug}`입니다(유효한 Slug가 없으면 `/{kr|en|ja}/{id}`). 구매 링크는 `link` 컬럼입니다.
 - 딜슐랭 성은 `sp_score`로 계산합니다 (85 이상 3성, 70 이상 2성, 그 외 1성). DB 컬럼이 아닙니다.
-- 숫자가 아닌 `id`는 에러 문장입니다. 없는 ID와 숨김 상품(`is_visible`이 1이 아님)은 같은 "보물창고에 없다" 문장만 반환하고, 제목·가격·링크·이미지는 넣지 않습니다.
+- 상품 ID를 추출할 수 없는 잘못된 `id`는 에러 문장입니다. 없는 ID와 숨김 상품(`is_visible`이 1이 아님)은 같은 "보물창고에 없다" 문장만 반환하고, 제목·가격·링크·이미지는 넣지 않습니다.
 
 **응답 필드 (이 순서)**
 
@@ -97,7 +97,7 @@ KR (`KRW`, 한국어 라벨):
 - 플랫폼: ali
 - 카테고리: ...
 - 이미지: https://ae-pic-a1.aliexpress-media.com/...jpg
-- 세일프라자: https://saleplaza.com/25023
+- 세일프라자: https://saleplaza.com/kr/25023-...
 - 구매 링크: https://...
 - 원래 가격: KRW 3,261
 - 지금 혜택가: KRW 3,250
@@ -128,10 +128,10 @@ US (`USD`, 영어 라벨):
 - Product ID: 25023
 - Title: ...
 - Ships to: US
-- Platform: amazon
+- Platform: us-amazon
 - Category: ...
 - Image: https://m.media-amazon.com/...jpg
-- Saleplaza: https://saleplaza.com/en/25023
+- Saleplaza: https://saleplaza.com/en/25023-...
 - Buy link: https://...
 - Original: USD 29.9
 - Deal Price: USD 19.9
@@ -166,7 +166,7 @@ JP (`JPY`, 일본어 라벨):
 - プラットフォーム: jp-amazon
 - カテゴリ: ...
 - 画像: https://m.media-amazon.com/...jpg
-- セールプラザ: https://saleplaza.com/ja/25023
+- セールプラザ: https://saleplaza.com/ja/25023-...
 - 購入リンク: https://...
 - 元の価格: JPY 1,980
 - 特価: JPY 1,480
@@ -224,7 +224,7 @@ JP (`JPY`, 일본어 라벨):
 |---------|------|------|------|------|
 | `keyword` | string | ✅ | 검색할 상품명 키워드 | "무소음 마우스", "wireless earbuds" |
 | `category` | string | ❌ | 카테고리 필터 | "💻 IT/가전/디지털", "👚 패션/뷰티/잡화" |
-| `platform` | string | ❌ | 플랫폼 필터 | "coupang", "11st", "gmarket", "aliexpress" |
+| `platform` | string | ❌ | 플랫폼 필터 | "coupang", "11st", "gmarket", "aliexpress", "us-amazon", "jp-amazon", "rakuten" |
 | `sort` | string | ❌ | 정렬 조건 | "newest", "price_asc", "price_desc", "click_desc" |
 
 ### 서버 엔드포인트
@@ -297,7 +297,7 @@ Claude Desktop의 설정 파일에 다음을 추가하세요:
 
 - `POST /message`는 모두 1분에 30건까지입니다.
 - 검색 도구와 `result_detail_GLOBAL`은 한국시간 하루 500건의 상품 조회에도 포함됩니다. 자정에 다시 0이 됩니다.
-- `tools/list`와 `get_server_info`는 1분 한도에만 포함됩니다.
+- `initialize`, `ping`, `tools/list`, `get_server_info`는 1분 한도에만 포함됩니다 (`notifications/*`는 일일 한도 차감 없이 HTTP `202` 반환).
 
 한도를 넘기면 HTTP `429`를 반환하고 상품 API는 호출하지 않습니다. `npx buyking-mcp`는 이 Worker를 거치지 않으므로, 이 한도는 HTTP 엔드포인트에 적용됩니다.
 
@@ -351,6 +351,10 @@ curl -X POST https://buyking.saleplaza.com/message \
 - `gmarket` - G마켓
 - `auction` - 옥션
 - `aliexpress` - 알리익스프레스
+- `amazon` - 아마존 (한국 배송 타겟)
+- `us-amazon` - 아마존 US (미국 배송 타겟)
+- `jp-amazon` - 아마존 JP (일본 배송 타겟)
+- `rakuten` - 라쿠텐 (일본 배송 타겟)
 
 ## 📸 실제 사용 예시
 
@@ -396,8 +400,8 @@ ISC
 
 ## 🌐 관련 링크
 
-- [세일프라자](https://saleplaza.com)
-- [MCP Install Guide](https://saleplaza.com/mcp)
+- [세일프라자](https://saleplaza.com/kr)
+- [MCP Install Guide](https://saleplaza.com/kr/mcp)
 - [MCP Registry](https://registry.modelcontextprotocol.io)
 - [MCP 공식 문서](https://modelcontextprotocol.io)
 
@@ -407,7 +411,7 @@ BuyKing MCP Server는 공식 MCP Registry에 등록되어 있습니다.
 
 ### Registry 정보
 - **서버 이름**: `io.github.accentist/buyking-mcp`
-- **버전**: 1.2.5
+- **버전**: 1.2.6
 - **레지스트리**: [registry.modelcontextprotocol.io](https://registry.modelcontextprotocol.io)
 
 ### Registry에서 검색

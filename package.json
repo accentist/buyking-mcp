@@ -1,6 +1,6 @@
 {
   "name": "buyking-mcp",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "mcpName": "io.github.accentist/buyking-mcp",
   "main": "build/index.js",
   "bin": {
@@ -13,7 +13,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "check": "tsc --noEmit",
-    "build": "tsc",
+    "build": "node -e \"require('fs').rmSync('build',{recursive:true,force:true})\" && tsc",
     "prepack": "npm run build"
   },
   "keywords": [

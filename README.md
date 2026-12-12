@@ -13,19 +13,19 @@ An MCP (Model Context Protocol) server providing the persona of "BuyKing, the Sh
 
 ## 🚀 Features
 
-### ✨ [v1.2.5] Product detail (`result_detail_GLOBAL`)
+### ✨ [v1.2.6] Product detail (`result_detail_GLOBAL`) & Canonical Slug URLs
 
-Search results now include a product ID line so a follow-up call can load one product. Titles in every country use `title` only.
+Search results include a localized product ID line (`상품 ID` / `Product ID` / `商品ID`) so a follow-up call can load one product. Titles in every country use `title` only, and all Saleplaza product links use canonical locale-prefixed Slug URLs (`/{kr|en|ja}/{id}-{slug}`).
 
 **When to call**
 
 1. Call a search tool first (`search_buyking_semantic`, `search_buyking_semantic_KR`, `search_buyking_semantic_US`, or `search_buyking_semantic_JP`).
-2. Each result contains `- 상품 ID: {id}` (for example `25023`).
+2. Each result contains `- Product ID: {id}` (or `상품 ID` / `商品ID`, for example `25023`).
 3. Call `result_detail_GLOBAL` only when the user wants more about that one product: price history, the store buy link, the image, or scores. Do not use it for a new keyword search.
 
 **How to call**
 
-Tool name: `result_detail_GLOBAL`. Argument `id` is required and must be a numeric string from `상품 ID`.
+Tool name: `result_detail_GLOBAL`. Argument `id` is required (`"25023"`, `"{id}-{slug}"`, or a full Saleplaza product URL).
 
 ```bash
 curl -X POST https://buyking.saleplaza.com/message \
@@ -47,9 +47,9 @@ curl -X POST https://buyking.saleplaza.com/message \
 - The shippable country is a `PRODUCT_SHIPPING_REGIONS` region code derived from `currency`: `KRW` → `KR`, `USD` → `US`, `JPY` → `JP`. Field labels follow that currency (Korean, English, Japanese).
 - The title is always `title`. `title_en` and `title_ja` are not returned.
 - The image is always `origin_img_url`, including for non-Amazon products. The `image` column is never returned. If `origin_img_url` is empty, the image line is the localized word for none.
-- Saleplaza page: `KRW` → `https://saleplaza.com/{id}`, `USD` → `https://saleplaza.com/en/{id}`, `JPY` → `https://saleplaza.com/ja/{id}`. The buy link is the `link` column.
+- Saleplaza page: `KRW` → `https://saleplaza.com/kr/{id}-{slug}`, `USD` → `https://saleplaza.com/en/{id}-{slug}`, `JPY` → `https://saleplaza.com/ja/{id}-{slug}` (falls back to `/{kr|en|ja}/{id}` when no valid slug can be built). The buy link is the `link` column.
 - Dealchelin stars are computed from `sp_score` (85+ is 3, 70+ is 2, otherwise 1). It is not a database column.
-- A non-numeric `id` returns an error sentence. An unknown id and a hidden product (`is_visible` is not 1) return the same "not in the vault" sentence, with no title, price, link, or image.
+- An invalid `id` without a product ID returns an error sentence. An unknown id and a hidden product (`is_visible` is not 1) return the same "not in the vault" sentence, with no title, price, link, or image.
 
 **Response fields, in order**
 
@@ -97,7 +97,7 @@ KR (`KRW`, Korean labels):
 - 플랫폼: ali
 - 카테고리: ...
 - 이미지: https://ae-pic-a1.aliexpress-media.com/...jpg
-- 세일프라자: https://saleplaza.com/25023
+- 세일프라자: https://saleplaza.com/kr/25023-...
 - 구매 링크: https://...
 - 원래 가격: KRW 3,261
 - 지금 혜택가: KRW 3,250
@@ -128,10 +128,10 @@ US (`USD`, English labels):
 - Product ID: 25023
 - Title: ...
 - Ships to: US
-- Platform: amazon
+- Platform: us-amazon
 - Category: ...
 - Image: https://m.media-amazon.com/...jpg
-- Saleplaza: https://saleplaza.com/en/25023
+- Saleplaza: https://saleplaza.com/en/25023-...
 - Buy link: https://...
 - Original: USD 29.9
 - Deal Price: USD 19.9
@@ -166,7 +166,7 @@ JP (`JPY`, Japanese labels):
 - プラットフォーム: jp-amazon
 - カテゴリ: ...
 - 画像: https://m.media-amazon.com/...jpg
-- セールプラザ: https://saleplaza.com/ja/25023
+- セールプラザ: https://saleplaza.com/ja/25023-...
 - 購入リンク: https://...
 - 元の価格: JPY 1,980
 - 特価: JPY 1,480
@@ -224,7 +224,7 @@ All search tools support the same parameters:
 |---------|------|------|------|------|
 | `keyword` | string | ✅ | Product keyword to search | "wireless mouse", "earbuds" |
 | `category` | string | ❌ | Category filter | "💻 IT/Electronics/Digital" |
-| `platform` | string | ❌ | Platform filter | "amazon", "aliexpress" |
+| `platform` | string | ❌ | Platform filter | "coupang", "aliexpress", "us-amazon", "jp-amazon", "rakuten" |
 | `sort` | string | ❌ | Sort condition | "newest", "price_asc", "price_desc" |
 
 ### Server Endpoints
@@ -267,7 +267,7 @@ Add the following to your Claude Desktop configuration file:
 
 - Every `POST /message` counts toward 30 requests per minute.
 - Search tools and `result_detail_GLOBAL` also count toward 500 product lookups per day. The day resets at 00:00 Korea Standard Time.
-- `tools/list` and `get_server_info` count toward the minute limit only.
+- `initialize`, `ping`, `tools/list`, and `get_server_info` count toward the minute limit only (`notifications/*` return HTTP `202` without counting against the daily limit).
 
 Over the limit the server returns HTTP `429` and does not query the product API. The stdio package `npx buyking-mcp` does not pass through this Worker, so this limit applies to the HTTP endpoint.
 

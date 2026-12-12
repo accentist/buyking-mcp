@@ -5,3 +5,5 @@ dist/
 .mcpregistry_*
 mcp-publisher*
 publish_direct.ps1
+*.tgz
+distribution-guide.md

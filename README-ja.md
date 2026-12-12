@@ -13,19 +13,19 @@
 
 ## 🚀 機能
 
-### ✨ [v1.2.5] 商品詳細 (`result_detail_GLOBAL`)
+### ✨ [v1.2.6] 商品詳細 (`result_detail_GLOBAL`) と正規 Slug URL
 
-検索結果に商品IDの行が付き、その1件だけを後から読み込めるようになりました。タイトルはどの国でも `title` だけを使います。
+検索結果に言語別の商品ID行（`상품 ID` / `Product ID` / `商品ID`）が付き、その1件だけを後から読み込めるようになりました。タイトルはどの国でも `title` だけを使い、セールプラザの商品URLはすべて国別プレフィックス付きの正規 Slug URL（`/{kr|en|ja}/{id}-{slug}`）で返します。
 
 **いつ呼ぶか**
 
 1. 先に検索ツールを呼びます（`search_buyking_semantic`、`search_buyking_semantic_KR`、`search_buyking_semantic_US`、`search_buyking_semantic_JP`）。
-2. 各結果に `- 상품 ID: {id}` があります（例: `25023`）。
+2. 各結果に `- 商品ID: {id}`（または `상품 ID` / `Product ID`、例: `25023`）があります。
 3. その1商品の価格履歴、購入リンク、画像、評価が欲しいときだけ `result_detail_GLOBAL` を呼びます。新しいキーワード検索には使いません。
 
 **呼び方**
 
-ツール名は `result_detail_GLOBAL`。引数 `id` は必須で、`상품 ID` の数字です。
+ツール名は `result_detail_GLOBAL`。引数 `id` は必須で、数字ID（`"25023"`）、`"{id}-{slug}"`、またはセールプラザの商品URLを受け付けます。
 
 ```bash
 curl -X POST https://buyking.saleplaza.com/message \
@@ -47,9 +47,9 @@ curl -X POST https://buyking.saleplaza.com/message \
 - 配送可能国は `currency` から分けた `PRODUCT_SHIPPING_REGIONS` の国コードです。`KRW` は `KR`、`USD` は `US`、`JPY` は `JP` です。項目名もその通貨に合わせます（韓国語、英語、日本語）。
 - タイトルは常に `title` です。`title_en` と `title_ja` は返しません。
 - 画像はアマゾン以外も含め、常に `origin_img_url` だけです。`image` 列は返しません。`origin_img_url` が空なら、画像の行は「なし」です。
-- セールプラザのページは `KRW` が `https://saleplaza.com/{id}`、`USD` が `https://saleplaza.com/en/{id}`、`JPY` が `https://saleplaza.com/ja/{id}` です。購入リンクは `link` 列です。
+- セールプラザのページは `KRW` が `https://saleplaza.com/kr/{id}-{slug}`、`USD` が `https://saleplaza.com/en/{id}-{slug}`、`JPY` が `https://saleplaza.com/ja/{id}-{slug}` です（有効な Slug がない場合は `/{kr|en|ja}/{id}`）。購入リンクは `link` 列です。
 - ディールシュランの星は `sp_score` から計算します（85以上が3、70以上が2、それ以外は1）。DB列ではありません。
-- 数字でない `id` はエラー文です。存在しないIDと非表示商品（`is_visible` が 1 でない）は同じ「宝庫にない」文だけで、タイトル・価格・リンク・画像は出しません。
+- 商品IDを抽出できない不正な `id` はエラー文です。存在しないIDと非表示商品（`is_visible` が 1 でない）は同じ「宝庫にない」文だけで、タイトル・価格・リンク・画像は出しません。
 
 **応答フィールド（この順）**
 
@@ -97,7 +97,7 @@ KR（`KRW`、韓国語ラベル）:
 - 플랫폼: ali
 - 카테고리: ...
 - 이미지: https://ae-pic-a1.aliexpress-media.com/...jpg
-- 세일프라자: https://saleplaza.com/25023
+- 세일프라자: https://saleplaza.com/kr/25023-...
 - 구매 링크: https://...
 - 원래 가격: KRW 3,261
 - 지금 혜택가: KRW 3,250
@@ -128,10 +128,10 @@ US（`USD`、英語ラベル）:
 - Product ID: 25023
 - Title: ...
 - Ships to: US
-- Platform: amazon
+- Platform: us-amazon
 - Category: ...
 - Image: https://m.media-amazon.com/...jpg
-- Saleplaza: https://saleplaza.com/en/25023
+- Saleplaza: https://saleplaza.com/en/25023-...
 - Buy link: https://...
 - Original: USD 29.9
 - Deal Price: USD 19.9
@@ -166,7 +166,7 @@ JP（`JPY`、日本語ラベル）:
 - プラットフォーム: jp-amazon
 - カテゴリ: ...
 - 画像: https://m.media-amazon.com/...jpg
-- セールプラザ: https://saleplaza.com/ja/25023
+- セールプラザ: https://saleplaza.com/ja/25023-...
 - 購入リンク: https://...
 - 元の価格: JPY 1,980
 - 特価: JPY 1,480
@@ -224,7 +224,7 @@ JP（`JPY`、日本語ラベル）:
 |---------|------|------|------|------|
 | `keyword` | string | ✅ | 検索する商品名のキーワード | "ワイヤレスマウス", "イヤホン" |
 | `category` | string | ❌ | カテゴリフィルター | "💻 IT/家電/デジタル" |
-| `platform` | string | ❌ | プラットフォームフィルター | "amazon", "aliexpress" |
+| `platform` | string | ❌ | プラットフォームフィルター | "jp-amazon", "rakuten", "us-amazon", "coupang", "aliexpress" |
 | `sort` | string | ❌ | 並べ替え条件 | "newest", "price_asc", "price_desc" |
 
 ### サーバーエンドポイント
@@ -267,7 +267,7 @@ Claude Desktop の設定ファイルに以下を追加してください：
 
 - `POST /message` はすべて 1 分あたり 30 件までです。
 - 検索ツールと `result_detail_GLOBAL` は、韓国時間の 1 日 500 件の商品照会にも数えます。日付が変わると 0 に戻ります。
-- `tools/list` と `get_server_info` は 1 分の上限にだけ数えます。
+- `initialize`、`ping`、`tools/list`、`get_server_info` は 1 分の上限にだけ数えます（`notifications/*` は日次上限を消費せず HTTP `202` を返します）。
 
 上限を超えると HTTP `429` を返し、商品 API は呼び出しません。`npx buyking-mcp` はこの Worker を通らないため、この上限は HTTP エンドポイントに適用されます。
 
